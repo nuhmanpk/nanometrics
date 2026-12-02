@@ -13,12 +13,16 @@ export type PriceTable = Record<string, Price>;
 // Anthropic API list prices, keyed by a substring of the model id. The first matching key wins, so specific ids
 // come before family fallbacks. Override with the nanometrics.claudePricing setting.
 export const DEFAULT_PRICING: PriceTable = {
-  'fable-5-2': [10, 50, 0.25],
+  'fable-5-2': [8, 40, 0.2],
+  'mythos-5-2': [8, 40, 0.2],
   'fable-5-1': [10, 50, 0.25],
   'mythos-5-1': [10, 50, 0.25],
   fable: [10, 50],
   mythos: [10, 50],
   'opus-5-5': [4, 20, 0.2],
+  'opus-5': [5, 25],
+  'opus-4-8': [5, 25],
+  'opus-4-7': [5, 25],
   'opus-4-6': [5, 25],
   'opus-4-5': [5, 25],
   'opus-4-1': [15, 75],
@@ -29,6 +33,7 @@ export const DEFAULT_PRICING: PriceTable = {
   'haiku-4-5': [1, 5],
   '3-5-haiku': [0.8, 4],
   'haiku-3': [0.25, 1.25],
+  'sonnet-4-6': [3, 15],
   'sonnet-4-5': [3, 15],
   // Other coding agents (Codex CLI, Gemini CLI): USD per 1M tokens, [input, output, cached input].
   'gpt-5-mini': [0.25, 2, 0.025],

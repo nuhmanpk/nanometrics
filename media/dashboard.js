@@ -48,6 +48,8 @@
     const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
     return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
   };
+  // Like duration, but seconds for things that ran under a minute.
+  const span = (sec) => (sec < 60 ? `${Math.floor(sec)}s` : duration(sec));
   const level = (v) => (v >= state.warning ? 'var(--red)' : v >= state.warning * 0.7 ? 'var(--yellow)' : null);
   const loadColor = (v, base) => level(v) || base;
 
@@ -100,7 +102,8 @@
     const cpuColor = loadColor(s.cpu.load, 'var(--blue)');
     const memColor = loadColor(s.memory.percent, 'var(--purple)');
 
-    let out = `<div class="grid2">
+    const b = {};
+    b.gauges = `<div class="grid2">
       <div class="card gauge-card">
         <div class="gauge-head">${ring(s.cpu.load, cpuColor)}
           <div class="gauge-label"><div class="name">CPU</div><div class="big num">${pct(s.cpu.load)}<small>%</small></div>
@@ -123,13 +126,13 @@
     }).join('');
     const n = s.cpu.cores.length;
     const cols = n <= 8 ? n : Math.ceil(n / Math.ceil(n / 8));
-    out += section('Cores', `<div class="card"><div class="cores" style="grid-template-columns:repeat(${cols},1fr)">${cores}</div></div>`, [`${s.cpu.cores.length} logical`, s.cpu.temperature ? `${Math.round(s.cpu.temperature)}°C` : '',
+    b.cores = section('Cores', `<div class="card"><div class="cores" style="grid-template-columns:repeat(${cols},1fr)">${cores}</div></div>`, [`${s.cpu.cores.length} logical`, s.cpu.temperature ? `${Math.round(s.cpu.temperature)}°C` : '',
       s.cpu.loadAvg ? `<span title="Load average · 1, 5 and 15 min: ${s.cpu.loadAvg.map((v) => v.toFixed(2)).join(' · ')}">load ${s.cpu.loadAvg[0].toFixed(1)}</span>` : ''].filter(Boolean).join(' · '));
 
-    out += processesView(s.processes);
+    b.procs = processesView(s.processes);
 
     if (s.network) {
-      out += section('Network', `<div class="card">
+      b.network = section('Network', `<div class="card">
         <div class="net">
           <div><div class="dir"><span class="legend" style="background:var(--green)"></span>Download</div><div class="rate num">${rate(s.network.rxSec)}</div></div>
           <div><div class="dir"><span class="legend" style="background:var(--orange)"></span>Upload</div><div class="rate num">${rate(s.network.txSec)}</div></div>
@@ -160,7 +163,7 @@
       extras.push(`<div class="kv"><span class="k">GPU</span><span>${esc(g.model)}${g.vram ? ` · ${bytes(g.vram * 1024 * 1024)}` : ''}${g.utilization != null ? ` · ${pct(g.utilization)}%` : ''}</span></div>`);
     }
     if (rows.length || extras.length) {
-      out += section(extras.length ? (rows.length ? 'Storage & hardware' : 'Hardware') : 'Storage', `<div class="card rows">${[...rows, ...extras].join('')}</div>`);
+      b.storage = section(extras.length ? (rows.length ? 'Storage & hardware' : 'Hardware') : 'Storage', `<div class="card rows">${[...rows, ...extras].join('')}</div>`);
     }
 
     if (s.services && s.services.length) {
@@ -169,11 +172,11 @@
       const off = s.services.filter((x) => !x.running);
       const chips = on.map((sv) => `<span class="chip on" title="PID ${sv.pids.join(', ')} · CPU ${pct(sv.cpu)}% · memory ${pct(sv.mem)}%"><span class="dot"></span>${esc(sv.name)}<span class="meta num">${pct(sv.cpu)}% · ${pct(sv.mem)}%</span></span>`).join('');
       const offLine = off.length ? `<div class="svc-off"><span class="dot"></span>Off · ${off.map((x) => esc(x.name)).join(', ')}</div>` : '';
-      out += section('Services', `${on.length ? `<div class="chips">${chips}</div>` : ''}${offLine}`, `${on.length}/${s.services.length} running`);
+      b.services = section('Services', `${on.length ? `<div class="chips">${chips}</div>` : ''}${offLine}`, `${on.length}/${s.services.length} running`);
     }
 
-    out += `<div class="footer"><span title="${esc(s.cpu.brand)}">${esc(s.cpu.brand)}${s.cpu.speed ? ` · ${s.cpu.speed} GHz` : ''}</span><span class="num">up ${duration(s.uptime)}</span></div>`;
-    return out;
+    b.misc = `<div class="footer"><span title="${esc(s.cpu.brand)}">${esc(s.cpu.brand)}${s.cpu.speed ? ` · ${s.cpu.speed} GHz` : ''}</span><span class="num">up ${duration(s.uptime)}</span></div>`;
+    return arrange('system', b);
   }
 
   /** Heaviest apps right now, sortable by CPU or memory. */
@@ -487,22 +490,41 @@
     };
   }
 
-  // Blocks of the Claude tab can be dragged into any order; the order is remembered.
-  const CLAUDE_ORDER = ['now', 'project', 'week', 'agents', 'sessions', 'others', 'history', 'prices', 'load'];
-  let claudeOrder = Array.isArray(saved.claudeOrder) ? saved.claudeOrder.filter((k) => CLAUDE_ORDER.includes(k)) : [];
-  for (const k of CLAUDE_ORDER) { if (!claudeOrder.includes(k)) { claudeOrder.push(k); } }
+  // Every card of every tab can be dragged into any order; the order is remembered per tab.
+  const DEFAULT_ORDER = {
+    system: ['gauges', 'cores', 'procs', 'network', 'storage', 'services'],
+    project: ['head', 'claude', 'ports', 'running', 'tooling', 'scripts'],
+    claude: ['now', 'tasks', 'project', 'week', 'agents', 'sessions', 'others', 'history', 'prices', 'load']
+  };
+  const savedOrder = saved.order || { claude: saved.claudeOrder };
+  /** @type {Record<string, string[]>} */
+  const order = {};
+  for (const [tab, keys] of Object.entries(DEFAULT_ORDER)) {
+    order[tab] = Array.isArray(savedOrder[tab]) ? savedOrder[tab].filter((k) => typeof k === 'string') : [];
+    // New cards slot in next to the card they follow by default, so an update doesn't push them to the bottom.
+    keys.forEach((k, i) => {
+      if (order[tab].includes(k)) { return; }
+      const prev = i ? order[tab].indexOf(keys[i - 1]) : -1;
+      order[tab].splice(prev + 1, 0, k);
+    });
+  }
   let dragging = false;
+  const grip = '<span class="grip" draggable="true" title="Drag to rearrange" aria-label="Drag to rearrange">⋮⋮</span>';
+
+  /** Lays out a tab's cards in the remembered order. Cards it has not seen yet (a new script folder) go last. */
+  function arrange(tab, b) {
+    const known = order[tab];
+    const keys = [...known.filter((k) => b[k]), ...Object.keys(b).filter((k) => k !== 'misc' && b[k] && !known.includes(k))];
+    // A single message (no folder, still loading) has nothing to reorder.
+    return keys.map((k) => `<div class="blk" data-blk="${esc(k)}">${grip}${b[k]}</div>`).join('') + (b.misc || '');
+  }
 
   function claudeView() {
-    const b = Object.assign({ project: projectTotalsView() }, claudeBlocks());
-    const grip = '<span class="grip" draggable="true" title="Drag to rearrange" aria-label="Drag to rearrange">⋮⋮</span>';
-    const blocks = claudeOrder.filter((k) => b[k]);
-    // A single message (no folder, still loading) has nothing to reorder.
-    return blocks.map((k) => `<div class="blk" data-blk="${k}">${grip}${b[k]}</div>`).join('') + (b.misc || '');
+    return arrange('claude', Object.assign({ project: projectTotalsView() }, claudeBlocks()));
   }
 
   const modelLabel = (id) => {
-    const m = /(opus|sonnet|haiku|fable)[-_ ]?(\d+)?(?:[-_.](\d+))?/i.exec(id);
+    const m = /(opus|sonnet|haiku|fable|mythos)[-_ ]?(\d+)?(?:[-_.](\d+))?/i.exec(id);
     return m ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()}${m[2] ? ` ${m[2]}${m[3] && m[3].length < 3 ? `.${m[3]}` : ''}` : ''}` : id;
   };
 
@@ -566,6 +588,7 @@
     out.now = live.length ? section('Currently happening', live.join(''), t.working ? `${t.working} working` : 'idle') : '';
     out.week = weekView(t);
     out.agents = agentsView(t.sessions);
+    out.tasks = tasksView(t.sessions);
     out.sessions = section('Sessions', t.sessions.map((s, i) => claudeSession(s, i === 0)).join(''), aside);
     return out;
   }
@@ -650,6 +673,7 @@
     look: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     script: '<path d="M8 5v14l11-7z"/>',
     term: '<path d="m4 17 6-5-6-5M12 19h8"/>',
+    watch: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/>',
     dot: '<circle cx="12" cy="12" r="3"/>'
   };
   const icon = (name) => `<svg class="cc-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ICONS.dot}</svg>`;
@@ -669,20 +693,30 @@
       case 'WebFetch': return { icon: 'web', text: 'Reading a web page', target: d };
       case 'TodoWrite': return { icon: 'plan', text: 'Planning the next steps', target: '' };
       case 'Task': case 'Agent': return { icon: 'helper', text: 'Handing work to a helper', target: d };
+      case 'Monitor': return { icon: 'watch', text: 'Watching', target: d };
       case 'Bash': {
-        const c = d.toLowerCase();
-        if (/\b(deploy|vercel|netlify|wrangler|firebase|vsce publish|npm publish|git push|docker push|kubectl|fly launch|heroku)\b/.test(c)) { return { icon: 'deploy', text: 'Deploying', target: '' }; }
-        if (/\b(test|jest|vitest|mocha|pytest)\b/.test(c)) { return { icon: 'test', text: 'Running the tests', target: '' }; }
-        if (/\b(build|compile|tsc|webpack|vite build)\b/.test(c)) { return { icon: 'build', text: 'Building the project', target: '' }; }
-        if (/\blint|eslint|prettier\b/.test(c)) { return { icon: 'lint', text: 'Checking code style', target: '' }; }
-        if (/\bgit\b/.test(c)) { return { icon: 'git', text: 'Working with git', target: '' }; }
-        if (/\b(npm|yarn|pnpm|pip|brew|cargo) (install|add|i)\b/.test(c)) { return { icon: 'pkg', text: 'Installing packages', target: '' }; }
-        if (/^(sed|cat|head|tail|ls|find|grep|rg|wc)\b/.test(c)) { return { icon: 'look', text: 'Looking through files', target: '' }; }
-        if (/^(python3?|node|ruby|go run)\b/.test(c)) { return { icon: 'script', text: 'Running a script', target: '' }; }
-        return { icon: 'term', text: 'Running a command', target: d };
+        const kind = bashKind(st.cmd || d);
+        // Claude's own description ("Rerun review generation…") says more than "Running a command".
+        return st.cmd ? { icon: kind.icon, text: d, target: '' } : kind.text === 'Running a command' ? { ...kind, target: d } : kind;
       }
       default: return { icon: 'dot', text: st.tool, target: d, file };
     }
+  }
+
+  /** What kind of shell command this is, judged by the command text. */
+  function bashKind(cmd) {
+    // A leading `cd somewhere &&` says nothing about what the command does.
+    const c = String(cmd || '').toLowerCase().replace(/^cd \S+\s*(&&|;)\s*/, '');
+    const k = (icon, text) => ({ icon, text, target: '' });
+    if (/\b(deploy|vercel|netlify|wrangler|firebase|vsce publish|npm publish|git push|docker push|kubectl|fly launch|heroku)\b/.test(c)) { return k('deploy', 'Deploying'); }
+    if (/\b(test|jest|vitest|mocha|pytest)\b/.test(c)) { return k('test', 'Running the tests'); }
+    if (/\b(build|compile|tsc|webpack|vite build)\b/.test(c)) { return k('build', 'Building the project'); }
+    if (/\blint|eslint|prettier\b/.test(c)) { return k('lint', 'Checking code style'); }
+    if (/\bgit\b/.test(c)) { return k('git', 'Working with git'); }
+    if (/\b(npm|yarn|pnpm|pip|brew|cargo) (install|add|i)\b/.test(c)) { return k('pkg', 'Installing packages'); }
+    if (/^(sed|cat|head|tail|ls|find|grep|rg|wc)\b/.test(c)) { return k('look', 'Looking through files'); }
+    if (/^(python3?|node|ruby|go run)\b/.test(c)) { return k('script', 'Running a script'); }
+    return k('term', 'Running a command');
   }
 
   /** One plain sentence for what Claude is doing, keyed by the step icon. */
@@ -691,18 +725,48 @@
     edit: 'writing code', write: 'writing code', web: 'searching the web', plan: 'making a plan',
     helper: 'asking a helper to do a task', test: 'running tests', build: 'building the project', lint: 'checking code style',
     git: 'saving changes with git', pkg: 'installing packages', script: 'running a script', term: 'running a command',
-    deploy: 'deploying'
+    deploy: 'deploying', watch: 'watching a running task'
   };
-  const plainStatus = (c, icon) => c.state === 'working'
-    ? `Claude is ${PLAIN[icon] || 'working'}`
-    : c.state === 'waiting' ? 'Claude is waiting for you' : 'Claude is resting';
+  /** One sentence for the state of the chat, specific about what Claude waits on. */
+  function plainStatus(c, icon) {
+    if (c.state === 'working') { return `Claude is ${PLAIN[icon] || 'working'}`; }
+    if (c.state === 'waiting') {
+      return c.waitingOn === 'you' ? 'Finished: waiting for your reply'
+        : c.waitingOn ? `Needs you: approve or wait on ${c.waitingOn}` : 'Waiting for you';
+    }
+    const running = (c.tasks || []).filter((t) => t.state === 'running').length;
+    return running ? `Quiet, ${running} background task${running === 1 ? '' : 's'} still running` : 'Resting';
+  }
 
-  /** A simple live window: what Claude is doing now, on what, and the last few moves in plain words. Hidden when there is nothing yet. */
+  /** The plan step in progress, as "Step 3 of 7" with what it is. */
+  function planLine(todos) {
+    if (!todos || !todos.length) { return ''; }
+    const done = todos.filter((t) => t.status === 'completed').length;
+    const cur = todos.find((t) => t.status === 'in_progress');
+    const label = cur ? (cur.activeForm || cur.content) : done === todos.length ? 'All steps done' : 'Next: ' + (todos.find((t) => t.status === 'pending') || {}).content;
+    const idx = cur ? todos.indexOf(cur) + 1 : done;
+    return `<div class="cc-live-plan" title="${esc(todos.map((t) => `${t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▸' : '·'} ${t.content}`).join('\n'))}">
+      <span class="cc-live-k">Plan</span><span class="cc-live-v"><b class="num">${idx}/${todos.length}</b> ${esc(label)}</span>
+      <span class="bar"><span style="width:${(done / todos.length) * 100}%"></span></span></div>`;
+  }
+
+  /** Consecutive identical moves fold into one line with a count. */
+  function foldSteps(list) {
+    const out = [];
+    for (const h of list) {
+      const last = out[out.length - 1];
+      if (last && last.text === h.text && last.target === h.target) { last.n++; } else { out.push({ ...h, n: 1 }); }
+    }
+    return out;
+  }
+
+  /** The live window: what was asked, where the plan stands, what Claude last said and did. Hidden when there is nothing yet. */
   function liveWindowView(c) {
-    const steps = (c.steps || []).slice(0, 5);
-    if (!steps.length) { return ''; }
+    const steps = (c.steps || []).slice(0, 6);
+    if (!steps.length && !c.turn) { return ''; }
     const working = c.state === 'working';
-    const [cur, ...rest] = steps.map((st) => ({ ...humanStep(st), time: st.time, cat: st.cat }));
+    const human = steps.map((st) => ({ ...humanStep(st), time: st.time, cat: st.cat, cmd: st.cmd || '' }));
+    const cur = human[0];
     // Steps only carry a file name; the open handler wants the full path, which hot files know.
     const full = (name) => { const f = (c.hotFiles || []).find((x) => x.name === name); return f ? f.path : ''; };
     const target = (h) => {
@@ -712,15 +776,57 @@
         ? `<button class="chip script cc-live-file" data-action="openFile" data-path="${esc(path)}" title="Open ${esc(path)}">${esc(h.target)}</button>`
         : `<span class="cc-live-target">${esc(h.target)}</span>`;
     };
-    const mapping = rest.length ? `<div class="cc-live-trail">${rest.map((h) => `<div class="cc-live-row"><span class="ico">${icon(h.icon)}</span><span>${esc(h.text)} ${h.target ? `<span class="muted">${esc(h.target)}</span>` : ''}</span><span class="muted num">${ago(h.time)}</span></div>`).join('')}</div>` : '';
+    const t = c.turn;
+    const asked = t && t.prompt ? `<div class="cc-live-ask" title="${esc(t.prompt)}"><span class="cc-live-k">Asked</span><span class="cc-live-v">${esc(t.prompt)}</span></div>` : '';
+    const note = t && t.note ? `<div class="cc-live-note" title="Claude's latest message">“${esc(t.note)}”</div>` : '';
+    const running = (c.tasks || []).filter((x) => x.state === 'running');
+    const facts = t ? [
+      t.started ? `${span(Math.max(0, ((working ? Date.now() : c.updated) - t.started) / 1000))} on this ask` : '',
+      t.toolCalls ? `${t.toolCalls} step${t.toolCalls === 1 ? '' : 's'}` : '',
+      t.files ? `${t.files} file${t.files === 1 ? '' : 's'} changed` : '',
+      running.length ? `${running.length} in background` : ''
+    ].filter(Boolean) : [];
+    const now = cur ? `<div class="cc-live-now" ${cur.cmd ? `title="${esc(cur.cmd)}"` : ''}><span class="ico">${icon(cur.icon)}</span><span>${esc(cur.text)}</span>${target(cur)}</div>` : '';
+    const rest = foldSteps(human.slice(1));
+    const trail = rest.length ? `<div class="cc-live-trail">${rest.map((h) => `<div class="cc-live-row" ${h.cmd ? `title="${esc(h.cmd)}"` : ''}><span class="ico">${icon(h.icon)}</span><span>${esc(h.text)}${h.n > 1 ? ` <b class="num">×${h.n}</b>` : ''} ${h.target ? `<span class="muted">${esc(h.target)}</span>` : ''}</span><span class="muted num">${ago(h.time)}</span></div>`).join('')}</div>` : '';
     // The panel is re-rendered on every refresh; a wall-clock phase keeps the glow continuous instead of restarting.
     const phase = `style="--ph:-${((Date.now() % 2400) / 1000).toFixed(2)}s"`;
+    const label = working ? 'Right now' : c.state === 'waiting' ? 'Waiting on you' : 'Last activity';
     return `<div class="cc-live ${working ? 'working' : ''}" ${working ? phase : ''}>
-      <div class="cc-live-head"><span class="cc-pulse ${working ? 'on' : ''}"></span><span class="cc-live-label">${working ? 'Right now' : 'Last thing it did'}</span><span class="muted num">${ago(cur.time)}</span></div>
-      <div class="cc-live-plain">${esc(plainStatus(c, cur.icon))}</div>
-      <div class="cc-live-now"><span class="ico">${icon(cur.icon)}</span><span>${esc(cur.text)}</span>${target(cur)}</div>
-      ${mapping}
+      <div class="cc-live-head"><span class="cc-pulse ${working ? 'on' : c.state === 'waiting' ? 'waiting' : ''}"></span><span class="cc-live-label">${label}</span><span class="cc-live-title" title="${esc(c.title)}">${esc(c.title)}</span><span class="muted num">${ago(cur ? cur.time : c.updated)}</span></div>
+      <div class="cc-live-plain">${esc(plainStatus(c, cur ? cur.icon : ''))}</div>
+      ${asked}${planLine(c.todos)}${note}
+      ${now}
+      ${facts.length ? `<div class="cc-live-facts muted num">${facts.join(' · ')}</div>` : ''}
+      ${trail}
     </div>`;
+  }
+
+  /** Shell commands, watches and async agents Claude left running in the background, across the live chats. */
+  function tasksView(sessions) {
+    const all = sessions.flatMap((s) => (s.tasks || []).map((x) => ({ ...x, parent: s })));
+    if (!all.length) { return ''; }
+    const many = new Set(all.map((x) => x.parent.id)).size > 1;
+    const KIND = { shell: ['term', 'Command'], monitor: ['watch', 'Watch'], agent: ['helper', 'Agent'] };
+    const STATE = { running: 'Running', completed: 'Done', failed: 'Failed', killed: 'Killed', stopped: 'Stopped' };
+    const rows = all.map((x) => {
+      const [ico, kind] = KIND[x.kind] || KIND.shell;
+      const live = x.state === 'running';
+      const took = span(Math.max(0, ((live ? Date.now() : x.ended) - x.started) / 1000));
+      const line = live ? x.lastLine : (x.summary || x.lastLine);
+      const out = x.output ? `<button class="chip script cc-task-out" data-action="openFile" data-path="${esc(x.output)}" title="Open the output file">Output${x.outputBytes ? ` · ${bytes(x.outputBytes)}` : ''}</button>` : '';
+      return `<div class="cc-task ${x.state}" data-tip="${esc([x.label, x.command && x.command !== x.label ? `$ ${x.command}` : '', `In: ${x.parent.title}`, x.summary].filter(Boolean).join('\n'))}">
+        <span class="ico">${icon(ico)}</span>
+        <div class="proc-main">
+          <div class="cc-agent-head"><span class="pname">${esc(x.label)}</span><span class="badge">${kind}</span><span class="cc-task-state ${x.state}">${STATE[x.state] || x.state}</span></div>
+          ${line ? `<div class="cc-task-line">${esc(line)}</div>` : ''}
+          ${many ? `<div class="proc-cmd">↳ ${esc(x.parent.title)}</div>` : ''}
+        </div>
+        <div class="cc-agent-meta num"><b>${took}</b>${live ? '' : `<span class="muted">${ago(x.ended)}</span>`}${out}</div>
+      </div>`;
+    }).join('');
+    const running = all.filter((x) => x.state === 'running').length;
+    return section('Background tasks', `<div class="card cc-agents cc-tasks">${rows}</div>`, running ? `${running} running` : 'none running');
   }
 
   /** What each recent prompt cost, so it is clear which asks are expensive. */
@@ -915,13 +1021,12 @@
     const name = info.length ? info.map((i) => i.name).join(', ') : 'Workspace';
     const branch = info.find((i) => i.branch)?.branch;
 
-    let out = `<div class="card project-head">
+    let head = `<div class="card project-head">
       <div class="project-name"><strong title="${esc(info.map((i) => i.folder).join('\n'))}">${esc(name)}</strong>${branch ? `<span class="badge" title="Git branch">⎇ ${esc(branch)}</span>` : ''}</div>`;
     if (!p) {
-      out += `<div class="skeleton" style="height:60px"></div></div>`;
-      return out;
+      return `${head}<div class="skeleton" style="height:60px"></div></div>`;
     }
-    out += `<div class="stats">
+    head += `<div class="stats">
         <div class="stat"><div class="v num" style="color:${loadColor(p.cpu, 'inherit')}">${p.cpu.toFixed(1)}%</div><div class="l">CPU</div></div>
         <div class="stat"><div class="v num">${bytes(p.memRss)}</div><div class="l">Memory</div></div>
         <div class="stat"><div class="v num">${p.processCount}</div><div class="l">Processes</div></div>
@@ -929,11 +1034,11 @@
       ${spark([{ values: h.projectCpu, color: 'var(--blue)' }], { tips: sampleTips(h.projectCpu.length, (i) => `CPU ${(h.projectCpu[i] || 0).toFixed(1)}% · ${bytes(h.projectMem[i])}`) })}
     </div>`;
 
-    out += claudeLink();
+    const b = { head, claude: claudeLink() };
 
     if (p.ports.length) {
       const chips = p.ports.map((x) => `<button class="chip" data-action="openPort" data-port="${x.port}" title="${esc(x.name)} (PID ${x.pid}) — open in browser"><span class="dot" style="background:var(--green)"></span><span class="mono">localhost:${x.port}</span><span class="meta">${esc(x.name)}</span></button>`).join('');
-      out += section('Listening ports', `<div class="chips">${chips}</div>`);
+      b.ports = section('Listening ports', `<div class="chips">${chips}</div>`);
     }
 
     const groups = [
@@ -941,8 +1046,9 @@
       ['Editor tooling', p.roots.filter((r) => r.origin === 'tooling')]
     ];
     for (const [title, roots] of groups) {
+      const slot = title === 'Running' ? 'running' : 'tooling';
       if (title === 'Running' && !roots.length) {
-        out += section('Running', `<div class="empty-state"><div class="title">Nothing running</div>Start a dev server, watcher or test run in a terminal and it shows up here with its CPU, memory and ports.</div>`);
+        b.running = section('Running', `<div class="empty-state"><div class="title">Nothing running</div>Start a dev server, watcher or test run in a terminal and it shows up here with its CPU, memory and ports.</div>`);
         continue;
       }
       if (!roots.length) { continue; }
@@ -957,15 +1063,16 @@
       const toggle = idle.length && active.length
         ? `<button class="more" data-action="idle" data-key="${esc(key)}">${showIdle ? 'Hide' : 'Show'} ${idle.length} idle</button>`
         : '';
-      out += section(title, `<div class="proc-list">${list}${toggle}</div>`, `${cpu.toFixed(1)}% · ${bytes(mem)}`);
+      b[slot] = section(title, `<div class="proc-list">${list}${toggle}</div>`, `${cpu.toFixed(1)}% · ${bytes(mem)}`);
     }
 
     const withScripts = info.filter((i) => i.scripts.length);
+    b.scripts = '';
     for (const i of withScripts) {
       const btns = i.scripts.map((s) => `<button class="chip script" data-action="runScript" data-folder="${esc(i.folder)}" data-script="${esc(s)}" title="${esc(`${i.packageManager} run ${s}`)}">${esc(s)}</button>`).join('');
-      out += section(withScripts.length > 1 ? `Scripts · ${esc(i.name)}` : 'Scripts', `<div class="chips scripts">${btns}</div>`, esc(i.packageManager || ''));
+      b.scripts += section(withScripts.length > 1 ? `Scripts · ${esc(i.name)}` : 'Scripts', `<div class="chips scripts">${btns}</div>`, esc(i.packageManager || ''));
     }
-    return out;
+    return arrange('project', b);
   }
 
   // ---------- compact (Explorer) view ----------
@@ -1193,14 +1300,16 @@
   }
 
   function persist() {
-    vscode.setState({ tab: state.tab, expanded: [...state.expanded], showIdle: [...state.showIdle], procSort: state.procSort, claudeOrder, sound: state.sound });
+    vscode.setState({ tab: state.tab, expanded: [...state.expanded], showIdle: [...state.showIdle], procSort: state.procSort, order, sound: state.sound });
   }
 
+  let dragTab = '';
   app.addEventListener('dragstart', (e) => {
     const g = /** @type {HTMLElement} */ (e.target);
     const blk = g.closest && g.closest('.blk');
-    if (!blk || !g.classList.contains('grip')) { return; }
+    if (!blk || !g.classList.contains('grip') || !blk.parentElement || !order[blk.parentElement.id]) { return; }
     dragging = true;
+    dragTab = blk.parentElement.id;
     blk.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', /** @type {HTMLElement} */ (blk).dataset.blk);
@@ -1210,7 +1319,8 @@
     if (!dragging) { return; }
     const over = /** @type {HTMLElement} */ (e.target).closest('.blk');
     const cur = app.querySelector('.blk.dragging');
-    if (!over || !cur || over === cur) { e.preventDefault(); return; }
+    // Cards only move within their own tab.
+    if (!over || !cur || over === cur || over.parentNode !== cur.parentNode) { e.preventDefault(); return; }
     e.preventDefault();
     const r = over.getBoundingClientRect();
     over.parentNode.insertBefore(cur, e.clientY < r.top + r.height / 2 ? over : over.nextSibling);
@@ -1218,10 +1328,14 @@
   app.addEventListener('dragend', () => {
     if (!dragging) { return; }
     dragging = false;
-    const keys = [...app.querySelectorAll('.blk')].map((n) => /** @type {HTMLElement} */ (n).dataset.blk);
-    claudeOrder = [...keys, ...claudeOrder.filter((k) => !keys.includes(k))];
+    const tab = dragTab;
+    const el = regions[tab];
+    if (!el) { return; }
+    el.querySelectorAll('.blk.dragging').forEach((n) => n.classList.remove('dragging'));
+    const keys = [...el.querySelectorAll(':scope > .blk')].map((n) => /** @type {HTMLElement} */ (n).dataset.blk || '');
+    order[tab] = [...keys, ...order[tab].filter((k) => !keys.includes(k))];
     persist();
-    delete regions.claude.__html;
+    delete el.__html;
     render();
   });
 

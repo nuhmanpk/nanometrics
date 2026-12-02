@@ -40,6 +40,10 @@ suite('claudeUsage', () => {
         assert.deepStrictEqual(priceFor('claude-opus-4-8'), [5, 25]);
         assert.deepStrictEqual(priceFor('claude-opus-4-1-20250805'), [15, 75]);
         assert.deepStrictEqual(priceFor('claude-fable-5-1'), [10, 50, 0.25]);
+        assert.deepStrictEqual(priceFor('claude-fable-5-2'), [8, 40, 0.2]);
+        assert.deepStrictEqual(priceFor('claude-mythos-5-2'), [8, 40, 0.2]);
+        assert.deepStrictEqual(priceFor('claude-opus-5'), [5, 25]);
+        assert.deepStrictEqual(priceFor('claude-opus-5-5'), [4, 20, 0.2]);
         assert.deepStrictEqual(priceFor('claude-haiku-5-5'), [0.1, 0.5]);
         assert.strictEqual(priceFor('gpt-x'), null);
     });

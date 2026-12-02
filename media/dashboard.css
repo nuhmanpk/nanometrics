@@ -770,3 +770,29 @@ button.cc-undo:hover { border-color: var(--orange); color: var(--orange); }
 .bell { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 4px; margin-left: auto; border-radius: 4px; display: inline-flex; }
 .bell.on { color: var(--fg); }
 .bell:hover { background: var(--card-hover); }
+
+/* Live window: what was asked, the plan step, Claude's own words */
+.cc-live-title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; letter-spacing: 0; font-weight: 600; opacity: .9; }
+.cc-live-head .cc-live-title + .muted { margin-left: 0; }
+.cc-live-ask, .cc-live-plan { display: grid; grid-template-columns: 42px 1fr; gap: 6px; align-items: baseline; font-size: 12px; margin-top: 4px; }
+.cc-live-plan { grid-template-columns: 42px 1fr 56px; }
+.cc-live-k { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; }
+.cc-live-v { min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cc-live-plan .cc-live-v { white-space: nowrap; display: block; }
+.cc-live-plan .bar { height: 4px; align-self: center; }
+.cc-live-plan .bar > span { display: block; height: 100%; background: var(--green, #7ddc8c); border-radius: inherit; }
+.cc-live-note { margin-top: 6px; padding-left: 8px; border-left: 2px solid rgba(125,125,140,.35); font-size: 12px; font-style: italic; opacity: .9; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cc-live-facts { margin-top: 4px; font-size: 11px; }
+
+/* Background tasks */
+.cc-task { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.cc-task:last-of-type { border-bottom: none; }
+.cc-task > .ico { display: inline-flex; margin-top: 1px; color: var(--muted); }
+.cc-task.running > .ico { color: var(--green, #7ddc8c); }
+.cc-task .proc-main { flex: 1; min-width: 0; }
+.cc-task-line { margin-top: 2px; font-family: var(--mono); font-size: 11px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cc-task-state { font-size: 10px; padding: 0 6px; border-radius: 8px; background: rgba(125,125,140,.18); flex: none; }
+.cc-task-state.running { background: rgba(125,220,140,.18); color: var(--green, #7ddc8c); }
+.cc-task-state.failed, .cc-task-state.killed { background: rgba(240,100,100,.16); color: var(--red); }
+.cc-task-out { margin-top: 3px; font-size: 10.5px; padding: 0 6px; }
+.cc-task:not(.running) .pname { opacity: .75; }

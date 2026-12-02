@@ -492,7 +492,8 @@ export class DashboardViewProvider implements vscode.WebviewViewProvider, vscode
             }
             case 'openFile': {
                 // Only files the dashboard listed, so the webview can't open arbitrary paths.
-                const known = this.lastClaude?.sessions.some(s => s.hotFiles.some(f => f.path === msg.path));
+                const known = this.lastClaude?.sessions.some(s =>
+                    s.hotFiles.some(f => f.path === msg.path) || s.tasks.some(t => t.output && t.output === msg.path));
                 if (known) {
                     vscode.window.showTextDocument(vscode.Uri.file(msg.path), { preview: true });
                 }

@@ -131,9 +131,10 @@ See what your open project is costing you, right next to your code:
 
 | Model | In | Out | Cached in |
 | --- | --- | --- | --- |
-| Claude Fable 5.2 / 5.1 | $10 | $50 | $0.25 |
+| Claude Fable 5.2 / Mythos 5.2 | $8 | $40 | $0.20 |
+| Claude Fable 5.1 / 5 | $10 | $50 | $0.25 |
 | Claude Opus 5.5 | $4 | $20 | $0.20 |
-| Claude Opus 4.5 / 4.6 | $5 | $25 | $0.50 |
+| Claude Opus 5 / 4.8 / 4.7 / 4.6 / 4.5 | $5 | $25 | $0.50 |
 | Claude Opus 4.1 | $15 | $75 | $1.50 |
 | Claude Sonnet 5.5 | $2 | $10 | $0.10 |
 | Claude Sonnet 4.x | $3 | $15 | $0.30 |

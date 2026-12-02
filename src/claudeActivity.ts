@@ -22,6 +22,39 @@ export interface ClaudeStep {
   detail: string;
   time: number;
   cat: ToolCategory;
+  // Bash only: the command itself, when `detail` holds Claude's own description of it.
+  cmd?: string;
+}
+
+export type ClaudeTaskState = 'running' | 'completed' | 'failed' | 'killed' | 'stopped';
+
+/** Work Claude started in the background: a shell command, a Monitor watch or an async subagent. */
+export interface ClaudeTask {
+  id: string;
+  kind: 'shell' | 'monitor' | 'agent';
+  // Claude's description of the task, or the command.
+  label: string;
+  command: string;
+  state: ClaudeTaskState;
+  started: number;
+  // When the completion notice arrived; 0 while running.
+  ended: number;
+  summary: string;
+  // Where Claude Code writes the task's output, and its latest line (shell tasks only).
+  output: string;
+  lastLine: string;
+  outputBytes: number;
+  session: string;
+}
+
+export interface ClaudeTurnInfo {
+  // The prompt Claude is working on, when it started, and what it has done for it so far.
+  prompt: string;
+  started: number;
+  toolCalls: number;
+  files: number;
+  // Claude's latest words to the user in this turn, the closest thing to "what am I doing and why".
+  note: string;
 }
 
 export interface ClaudeFile {
@@ -179,6 +212,10 @@ export interface ClaudeSession {
   burnRate: string;
   // Subagents the session spawned, newest first. Their tokens and cost are included in the session totals.
   agents: ClaudeAgent[];
+  // Background shell commands, watches and async agents, running first, then recently finished.
+  tasks: ClaudeTask[];
+  // The prompt in progress (or the last one) and Claude's latest note on it.
+  turn: ClaudeTurnInfo | null;
   // Recent prompts that changed files, newest first; each one can be undone.
   turns: ClaudeTurn[];
   // What each recent prompt cost, with Claude's whole answer and its subagents, newest first.
@@ -365,6 +402,7 @@ function describe(tool: string, input: any): string {
     case 'NotebookEdit':
       return base(input?.notebook_path);
     case 'Bash':
+    case 'Monitor':
       return short(input?.description || input?.command);
     case 'Grep':
     case 'Glob':
@@ -383,10 +421,10 @@ function describe(tool: string, input: any): string {
   }
 }
 
-async function readTail(file: string, size: number): Promise<string> {
+async function readTail(file: string, size: number, max = TAIL_BYTES): Promise<string> {
   const handle = await fs.open(file, 'r');
   try {
-    const length = Math.min(size, TAIL_BYTES);
+    const length = Math.min(size, max);
     const buf = Buffer.alloc(length);
     await handle.read(buf, 0, length, size - length);
     const text = buf.toString('utf8');
@@ -507,6 +545,13 @@ interface Parsed {
   turns: ClaudeTurn[];
   // Tool results in order, for spotting loops.
   results: ToolResult[];
+  tasks: ClaudeTask[];
+  note: string;
+  noteTime: number;
+  // Tool calls and files edited since the latest typed prompt, and when it was sent.
+  turnCalls: number;
+  turnFiles: Set<string>;
+  turnStart: number;
 }
 
 export interface ToolResult {
@@ -563,12 +608,63 @@ function promptText(content: unknown): string {
   return parts.map(t => t.trim()).filter(t => t && !t.startsWith('<') && !t.startsWith('[Request interrupted')).join(' ');
 }
 
+// How Claude Code answers a tool call it moved to the background, and the notice it sends when that work ends.
+const BG_SHELL = /(?:running in background with ID|moved to the background \(ID): ([A-Za-z0-9_-]+)/;
+const BG_MONITOR = /Monitor started \(task ([A-Za-z0-9_-]+)/;
+const BG_AGENT = /Async agent launched[\s\S]*?agentId: ([A-Za-z0-9_-]+)/;
+const BG_OUTPUT = /Output is being written to: (\S+?\.output)/;
+const TASK_END = new Set<ClaudeTaskState>(['completed', 'failed', 'killed', 'stopped']);
+const STOP_TOOLS = new Set(['TaskStop', 'KillShell', 'KillBash']);
+
+/** The background task a tool result started, if it started one. */
+export function backgroundStart(result: string): { id: string; kind: ClaudeTask['kind']; output: string } | null {
+  const shell = BG_SHELL.exec(result);
+  if (shell) {
+    return { id: shell[1], kind: 'shell', output: BG_OUTPUT.exec(result)?.[1] ?? '' };
+  }
+  const monitor = BG_MONITOR.exec(result);
+  if (monitor) {
+    return { id: monitor[1], kind: 'monitor', output: '' };
+  }
+  const agent = BG_AGENT.exec(result);
+  return agent ? { id: agent[1], kind: 'agent', output: '' } : null;
+}
+
+function unescapeXml(s: string): string {
+  return s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
+
+/** Final task notices (completed, failed, killed, stopped) in a piece of text. Progress events carry no status. */
+export function taskNotices(text: string): { id: string; status: ClaudeTaskState; summary: string }[] {
+  const out: { id: string; status: ClaudeTaskState; summary: string }[] = [];
+  const tag = (block: string, name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(block)?.[1].trim() ?? '';
+  for (const m of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    const id = tag(m[1], 'task-id');
+    const status = tag(m[1], 'status') as ClaudeTaskState;
+    if (id && TASK_END.has(status)) {
+      out.push({ id, status, summary: unescapeXml(tag(m[1], 'summary')) });
+    }
+  }
+  return out;
+}
+
+/** Where a transcript row carries a queued task notification: the queue, an attachment, or a user turn. */
+function noticeText(row: any): string {
+  const candidates = [
+    row?.type === 'queue-operation' && row.operation === 'enqueue' ? row.content : '',
+    row?.attachment?.type === 'queued_command' ? row.attachment.prompt : '',
+    row?.type === 'user' ? row.message?.content : ''
+  ];
+  return candidates.filter((c): c is string => typeof c === 'string' && c.trimStart().startsWith('<task-notification>')).join('\n');
+}
+
 function parse(text: string, mtime: number): Parsed {
   const steps: ClaudeStep[] = [];
   const files = new Map<string, number>();
   const pending = new Map<string, string>();
   const names = new Map<string, string>();
   const calls = new Map<string, { tool: string; detail: string; file: string }>();
+  const inputs = new Map<string, any>();
   const turns: ClaudeTurn[] = [];
   const results: ToolResult[] = [];
   const research: ClaudeResearch[] = [];
@@ -586,6 +682,13 @@ function parse(text: string, mtime: number): Parsed {
   const contextSeries: [number, number][] = [];
   let replied = false;
   let ended = false;
+  const tasks = new Map<string, ClaudeTask>();
+  const stops = new Map<string, string>();
+  let note = '';
+  let noteTime = 0;
+  let turnCalls = 0;
+  let turnFiles = new Set<string>();
+  let turnStart = 0;
 
   for (const line of text.split('\n')) {
     if (!line) {
@@ -596,6 +699,14 @@ function parse(text: string, mtime: number): Parsed {
       row = JSON.parse(line);
     } catch {
       continue;
+    }
+    for (const n of taskNotices(noticeText(row))) {
+      const task = tasks.get(n.id);
+      if (task && task.state === 'running') {
+        task.state = n.status;
+        task.ended = Date.parse(row.timestamp) || mtime;
+        task.summary = short(n.summary, 200);
+      }
     }
     if (row.type === 'ai-title' && row.aiTitle) {
       title = row.aiTitle;
@@ -617,6 +728,8 @@ function parse(text: string, mtime: number): Parsed {
       for (const part of row.message.content) {
         if (part?.type === 'text' && String(part.text ?? '').trim()) {
           replied = true;
+          note = short(part.text, 240);
+          noteTime = time;
         }
         if (part?.type !== 'tool_use') {
           continue;
@@ -624,10 +737,15 @@ function parse(text: string, mtime: number): Parsed {
         replied = false;
         ended = false;
         toolCalls++;
+        turnCalls++;
         const input = part.input ?? {};
+        if (part.id && STOP_TOOLS.has(part.name)) {
+          stops.set(part.id, String(input.task_id ?? input.shell_id ?? ''));
+        }
         if (part.id) {
           pending.set(part.id, part.name);
           names.set(part.id, part.name);
+          inputs.set(part.id, input);
           calls.set(part.id, {
             tool: part.name, detail: describe(part.name, input), file: String(input.file_path ?? input.notebook_path ?? '')
           });
@@ -643,6 +761,9 @@ function parse(text: string, mtime: number): Parsed {
         if (FILE_TOOLS.has(part.name)) {
           const file = String(input.file_path ?? input.notebook_path ?? '');
           files.set(file, (files.get(file) ?? 0) + 1);
+          if (file) {
+            turnFiles.add(file);
+          }
           const turn = turns[turns.length - 1];
           if (turn && file && !turn.files.includes(file)) {
             turn.files.push(file);
@@ -651,7 +772,11 @@ function parse(text: string, mtime: number): Parsed {
           added += a;
           removed += r;
         }
-        steps.push({ tool: part.name, detail: describe(part.name, input), time, cat: categoryOf(part.name) });
+        const step: ClaudeStep = { tool: part.name, detail: describe(part.name, input), time, cat: categoryOf(part.name) };
+        if ((part.name === 'Bash' || part.name === 'Monitor') && input.description && input.command) {
+          step.cmd = short(input.command, 200);
+        }
+        steps.push(step);
       }
     } else if (row.type === 'user' && !row.isMeta) {
       const time = Date.parse(row.timestamp) || 0;
@@ -663,6 +788,22 @@ function parse(text: string, mtime: number): Parsed {
           const call = calls.get(part.tool_use_id);
           if (call) {
             results.push({ ...call, error: !!part.is_error });
+          }
+          if (!part.is_error) {
+            const text = resultText(part.content);
+            const bg = call ? backgroundStart(text) : null;
+            if (bg && call) {
+              const input = inputs.get(part.tool_use_id) ?? {};
+              tasks.set(bg.id, {
+                id: bg.id, kind: bg.kind, label: call.detail || call.tool, command: short(input.command ?? '', 200),
+                state: 'running', started: time || mtime, ended: 0, summary: '', output: bg.output, lastLine: '', outputBytes: 0, session: ''
+              });
+            }
+            const stopped = tasks.get(stops.get(part.tool_use_id) ?? '');
+            if (stopped && stopped.state === 'running') {
+              stopped.state = 'stopped';
+              stopped.ended = time || mtime;
+            }
           }
           if (part.is_error) {
             failed++;
@@ -681,6 +822,11 @@ function parse(text: string, mtime: number): Parsed {
       if (typed) {
         ended = false;
         lastPrompt = typed;
+        turnCalls = 0;
+        turnFiles = new Set();
+        turnStart = time || mtime;
+        note = '';
+        noteTime = 0;
         if (row.uuid) {
           turns.push({ id: String(row.uuid), prompt: short(typed, 100), time: time || mtime, files: [] });
         }
@@ -692,7 +838,8 @@ function parse(text: string, mtime: number): Parsed {
   return {
     steps, files, todos, title, lastPrompt, model, toolCalls, failed, added, removed, first, context,
     contextSeries: contextSeries.slice(-MAX_CONTEXT_POINTS),
-    pending: [...pending.values()], replied, ended, research, errors, turns, results
+    pending: [...pending.values()], replied, ended, research, errors, turns, results,
+    tasks: [...tasks.values()], note, noteTime, turnCalls, turnFiles, turnStart
   };
 }
 
@@ -831,6 +978,8 @@ async function readSession(name: string, folder: string, cwd: string, main: Agen
 
   const agents: ClaudeAgent[] = [];
   const subTrackers: UsageTracker[] = [];
+  const tasks: ClaudeTask[] = own.tasks.map(t => ({ ...t, session: name }));
+  const asyncAgents = new Map(own.tasks.filter(t => t.kind === 'agent').map(t => [t.id, t]));
   for (const sub of subs) {
     try {
       const [p, subTracker, meta] = await Promise.all([
@@ -841,6 +990,7 @@ async function readSession(name: string, folder: string, cwd: string, main: Agen
       if (subTracker.totalCost !== null) {
         cost = (cost ?? 0) + subTracker.totalCost;
       }
+      tasks.push(...p.tasks.map(t => ({ ...t, session: name })));
       toolCalls += p.toolCalls;
       failedCalls += p.failed;
       linesAdded += p.added;
@@ -856,7 +1006,7 @@ async function readSession(name: string, folder: string, cwd: string, main: Agen
         id: path.basename(sub.file, '.jsonl'),
         description: short(meta.description || p.title || 'Subagent', 60),
         type: meta.agentType ?? '',
-        state: now - sub.mtime < WORKING_MS ? 'working' : 'done',
+        state: agentState(asyncAgents.get(path.basename(sub.file, '.jsonl').replace(/^agent-/, '')), sub.mtime, now),
         updated: sub.mtime,
         started: p.first || sub.mtime,
         current: p.steps.length ? p.steps[p.steps.length - 1] : null,
@@ -869,6 +1019,7 @@ async function readSession(name: string, folder: string, cwd: string, main: Agen
     }
   }
   agents.sort((a, b) => b.updated - a.updated);
+  const shownTasks = await withOutput(pickTasks(tasks, now));
 
   const toolMix = emptyMix();
   steps.forEach(s => toolMix[s.cat]++);
@@ -938,11 +1089,66 @@ async function readSession(name: string, folder: string, cwd: string, main: Agen
     costUsd: cost,
     burnRate,
     agents,
+    tasks: shownTasks,
+    turn: own.turnStart || own.note ? {
+      prompt: short(own.lastPrompt, 160),
+      started: own.turnStart,
+      toolCalls: own.turnCalls,
+      files: own.turnFiles.size,
+      note: own.note
+    } : null,
     turns: own.turns.filter(t => t.files.length).slice(-MAX_TURNS).reverse(),
     promptCosts: promptCosts(own.turns, [tracker, ...subTrackers], now),
     // Only worth raising while the session is still going.
     loop: now - updated < RECENT_MS ? detectLoop(own.results) : null
   };
+}
+
+const MAX_DONE_TASKS = 4;
+const OUTPUT_TAIL = 4096;
+
+/**
+ * An async agent is working until its completion notice arrives, however long it goes quiet; any other subagent
+ * counts as working while its transcript keeps changing.
+ */
+function agentState(task: ClaudeTask | undefined, mtime: number, now: number): ClaudeAgent['state'] {
+  if (task) {
+    return task.state === 'running' && now - mtime < RECENT_MS ? 'working' : 'done';
+  }
+  return now - mtime < WORKING_MS ? 'working' : 'done';
+}
+
+/** Running tasks oldest first, then the few that finished most recently. */
+export function pickTasks(tasks: ClaudeTask[], now: number): ClaudeTask[] {
+  const running = tasks.filter(t => t.state === 'running').sort((a, b) => a.started - b.started);
+  const done = tasks
+    .filter(t => t.state !== 'running' && now - t.ended < RECENT_MS)
+    .sort((a, b) => b.ended - a.ended)
+    .slice(0, MAX_DONE_TASKS);
+  return [...running, ...done];
+}
+
+/** Last non-empty line of a running shell task's output file, without terminal colour codes. */
+async function withOutput(tasks: ClaudeTask[]): Promise<ClaudeTask[]> {
+  await Promise.all(tasks.filter(t => t.output).map(async t => {
+    try {
+      const st = await fs.stat(t.output);
+      t.outputBytes = st.size;
+      if (!st.size) {
+        return;
+      }
+      const lines = (await readTail(t.output, st.size, OUTPUT_TAIL))
+        // eslint-disable-next-line no-control-regex
+        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+        .split(/\r?\n|\r/)
+        .map(l => l.trim())
+        .filter(Boolean);
+      t.lastLine = short(lines[lines.length - 1] ?? '', 160);
+    } catch {
+      // Output file already cleaned up.
+    }
+  }));
+  return tasks;
 }
 
 const MAX_PROMPT_COSTS = 6;

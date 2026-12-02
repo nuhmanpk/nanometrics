@@ -4,6 +4,15 @@ All notable changes to the "nanometrics" extension will be documented in this fi
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [0.9.0]
+
+- **Background tasks** in the Claude tab: commands Claude runs in the background (or that time out into it), Monitor watches and async agents, each with how long it has run, its latest output line, a button to open its output file, and Done / Failed / Killed / Stopped once Claude Code's completion notice arrives
+- **Async agents** now stay *working* until they actually finish, instead of looking done after 20 quiet seconds
+- **Currently happening** says much more: the chat title, what you asked, the plan step in progress (*2/3 Tracking background tasks*), Claude's latest message, time spent on this ask, steps, files changed and tasks in the background. Commands show Claude's own description (*Rerun review generation reusing existing clips*) instead of *Running a command*, repeated moves fold into one line with a count, and waiting says whether Claude is done or needs your approval
+- **Drag to rearrange** on every tab: System and Project cards now have the ⋮⋮ handle too; each tab remembers its own order
+- **Model prices**: Claude Fable 5.2 is now $8 / $40 (cached $0.20); Claude Mythos 5.2 added; Opus 5, Opus 4.8 / 4.7 and Sonnet 4.6 priced explicitly
+- **Dependencies**: systeminformation 5.33.31; typescript-eslint 8.74, @vscode/test-cli 0.0.15; `npm audit fix` clears the critical cross-spawn advisory (dev tooling only, nothing shipped was affected)
+
 ## [0.8.0]
 
 - **Intro video** in the README: a 40-second tour of what Nano Metrics does

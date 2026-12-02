@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { categoryOf, collectClaude } from '../../claudeActivity';
+import { backgroundStart, categoryOf, collectClaude, taskNotices } from '../../claudeActivity';
 
 suite('claudeActivity', () => {
     let home: string;
@@ -214,6 +214,45 @@ suite('claudeActivity', () => {
         assert.strictEqual(snap.week.length, 7);
         assert.strictEqual(snap.week[6].tokens, 1_500_000);
         assert.strictEqual(snap.today.sessions, 2);
+    });
+
+    test('tracks background commands from start to their completion notice', async () => {
+        const now = Date.now();
+        const ts = (ms: number) => new Date(now - ms).toISOString();
+        const out = path.join(home, 'b1.output');
+        await fs.writeFile(out, 'compiling\n\u001b[32mready on :3000\u001b[0m\n');
+        const lines = [
+            JSON.stringify({ type: 'user', timestamp: ts(60_000), uuid: 'p1', message: { role: 'user', content: 'Start the dev server and run tests' } }),
+            JSON.stringify({ type: 'assistant', timestamp: ts(50_000), message: { id: 'a1', model: 'claude-opus-5-5', usage: { input_tokens: 10 }, content: [
+                { type: 'text', text: 'Starting the server in the background first.' },
+                { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm run dev', description: 'Start dev server', run_in_background: true } },
+                { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'npm test', description: 'Run unit tests', run_in_background: true } }
+            ] } }),
+            JSON.stringify({ type: 'user', timestamp: ts(49_000), message: { role: 'user', content: [
+                { type: 'tool_result', tool_use_id: 't1', content: `Command running in background with ID: b1. Output is being written to: ${out}. You will be notified.` },
+                { type: 'tool_result', tool_use_id: 't2', content: 'Command running in background with ID: b2. Output is being written to: /nope/b2.output.' }
+            ] } }),
+            JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(10_000),
+                content: '<task-notification>\n<task-id>b2</task-id>\n<status>failed</status>\n<summary>Background command &quot;npm test&quot; failed with exit code 1</summary>\n</task-notification>' })
+        ];
+        await fs.writeFile(transcript, lines.join('\n') + '\n');
+        const s = (await collectClaude([folder])).sessions[0];
+        assert.deepStrictEqual(s.tasks.map(t => [t.id, t.state, t.label]), [['b1', 'running', 'Start dev server'], ['b2', 'failed', 'Run unit tests']]);
+        assert.strictEqual(s.tasks[0].lastLine, 'ready on :3000');
+        assert.strictEqual(s.tasks[1].summary, 'Background command "npm test" failed with exit code 1');
+        assert.strictEqual(s.turn?.prompt, 'Start the dev server and run tests');
+        assert.strictEqual(s.turn?.toolCalls, 2);
+        assert.strictEqual(s.turn?.note, 'Starting the server in the background first.');
+        assert.strictEqual(s.steps[0].cmd, 'npm test');
+    });
+
+    test('recognises every way a task goes to the background, and only final notices', () => {
+        assert.strictEqual(backgroundStart('Command did not complete within its 120s timeout and was moved to the background (ID: bx1). Output is being written to: /t/bx1.output.')?.id, 'bx1');
+        assert.deepStrictEqual(backgroundStart('Monitor started (task m9, expires in 30m)'), { id: 'm9', kind: 'monitor', output: '' });
+        assert.strictEqual(backgroundStart('Async agent launched successfully.\nagentId: a12 (internal ID)')?.kind, 'agent');
+        assert.strictEqual(backgroundStart('ok'), null);
+        assert.deepStrictEqual(taskNotices('<task-notification><task-id>m9</task-id><event>line</event></task-notification>'), []);
+        assert.deepStrictEqual(taskNotices('<task-notification><task-id>m9</task-id><status>killed</status></task-notification>'), [{ id: 'm9', status: 'killed', summary: '' }]);
     });
 
     test('categoryOf ignores names inherited from Object.prototype', () => {
